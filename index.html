@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<title>儲位 QR／Data Matrix 掃描測試</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111827;color:#f9fafb;font-family:Arial,"Noto Sans TC",sans-serif}
+main{max-width:720px;margin:auto;padding:18px}
+h1{font-size:22px;margin:8px 0}
+p{color:#cbd5e1;line-height:1.55}
+.viewer{position:relative;width:100%;aspect-ratio:4/3;background:#000;overflow:hidden;border-radius:14px}
+video{width:100%;height:100%;object-fit:cover}
+.shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(to bottom,rgba(0,0,0,.38),transparent 25%,transparent 75%,rgba(0,0,0,.38))}
+.frame{position:absolute;left:20%;top:25%;width:60%;height:50%;border:3px solid #22c55e;border-radius:12px;box-shadow:0 0 0 999px rgba(0,0,0,.28);pointer-events:none}
+.frame:after{content:"";position:absolute;left:5%;right:5%;top:50%;height:2px;background:#22c55e;opacity:.8}
+.status{margin:14px 0;padding:12px;border-radius:10px;background:#1f2937;line-height:1.5}
+.result{word-break:break-all;background:#052e16;border:1px solid #16a34a;padding:12px;border-radius:10px;min-height:48px}
+button{border:0;border-radius:10px;padding:13px 18px;font-size:16px;font-weight:700;background:#2563eb;color:white}
+button:disabled{opacity:.5}
+.small{font-size:13px;color:#9ca3af}
+</style>
+</head>
+<body>
+<main>
+<h1>QR Code／Data Matrix 即時掃描</h1>
+<p>將條碼放在綠色框內，畫面會自動辨識，不需要按拍照。</p>
+<div class="viewer">
+  <video id="video" autoplay muted playsinline></video>
+  <div class="shade"></div><div class="frame"></div>
+</div>
+<div id="status" class="status">正在準備掃描器…</div>
+<div><strong>辨識結果</strong><div id="result" class="result">尚未讀取</div></div>
+<p class="small">測試頁面只顯示辨識結果，不會寫入原本的儲位系統。</p>
+<button id="restart" type="button">重新啟動相機</button>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script>
+(() => {
+  const video = document.getElementById('video');
+  const statusBox = document.getElementById('status');
+  const resultBox = document.getElementById('result');
+  const restartButton = document.getElementById('restart');
+  let stream = null, timer = null, busy = false, reader = null, stopped = false;
+
+  function status(message) { statusBox.textContent = message; }
+
+  async function stopCamera() {
+    stopped = true;
+    if (timer) clearInterval(timer);
+    timer = null;
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    stream = null;
+    video.srcObject = null;
+  }
+
+  async function startCamera() {
+    await stopCamera();
+    stopped = false;
+    resultBox.textContent = '尚未讀取';
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      status('目前瀏覽器不支援相機功能，請使用最新版 Chrome，並確認網址為 https。');
+      return;
+    }
+    if (!window.ZXing) {
+      status('掃描元件載入失敗，請確認網路可連線後重新整理。');
+      return;
+    }
+    try {
+      status('正在要求相機權限…');
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      video.srcObject = stream;
+      await video.play();
+
+      const hints = new Map();
+      hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+        ZXing.BarcodeFormat.QR_CODE,
+        ZXing.BarcodeFormat.DATA_MATRIX
+      ]);
+      hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+      reader = new ZXing.MultiFormatReader();
+      reader.setHints(hints);
+
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const image = new Image();
+      status('相機已啟動，請將 QR Code 或 Data Matrix 放入綠色框內。');
+
+      timer = setInterval(async () => {
+        if (busy || stopped || video.readyState < 2 || !video.videoWidth) return;
+        busy = true;
+        try {
+          const sx = Math.floor(video.videoWidth * 0.20);
+          const sy = Math.floor(video.videoHeight * 0.25);
+          const sw = Math.floor(video.videoWidth * 0.60);
+          const sh = Math.floor(video.videoHeight * 0.50);
+          canvas.width = sw;
+          canvas.height = sh;
+          ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+          image.onload = () => {
+            if (stopped) { busy = false; return; }
+            try {
+              const luminance = new ZXing.HTMLCanvasElementLuminanceSource(canvas);
+              const binarizer = new ZXing.HybridBinarizer(luminance);
+              const bitmap = new ZXing.BinaryBitmap(binarizer);
+              const decoded = reader.decode(bitmap);
+              resultBox.textContent = decoded.getText();
+              status('辨識成功！如需再次測試，請按「重新啟動相機」。');
+              stopCamera();
+            } catch (e) {
+              // 尚未辨識到條碼，繼續掃描
+            }
+            busy = false;
+          };
+          image.onerror = () => { busy = false; };
+          image.src = canvas.toDataURL('image/png');
+        } catch (e) {
+          busy = false;
+        }
+      }, 350);
+    } catch (error) {
+      const name = error && error.name ? error.name : 'UnknownError';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        status('相機權限被拒絕。請在 Chrome 網址列左側的網站設定中，將相機設為允許，再重新啟動。');
+      } else if (name === 'NotFoundError') {
+        status('找不到可用相機。請確認設備有相機且未被其他程式占用。');
+      } else {
+        status('相機啟動失敗：' + name + '。請確認使用 HTTPS、Chrome 已允許相機，並關閉其他正在使用相機的程式。');
+      }
+    }
+  }
+
+  restartButton.addEventListener('click', startCamera);
+  startCamera();
+})();
+</script>
+</body>
+</html>
